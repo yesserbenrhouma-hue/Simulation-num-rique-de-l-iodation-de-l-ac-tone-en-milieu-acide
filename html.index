@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulation : iodation de l'acétone</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Georgia, serif; background: #f4f1ea; color: #22282e; }
+  header { padding: 20px 28px; background: #22343c; color: #fff; }
+  header h1 { margin: 0 0 6px; font-size: 24px; }
+  header p { margin: 0; color: #cfd9dc; }
+  main { display: grid; grid-template-columns: 310px 1fr; gap: 20px; padding: 20px 28px; max-width: 1300px; margin: auto; }
+  section { background: #fff; border: 1px solid #ddd6c8; border-radius: 6px; padding: 16px; margin-bottom: 18px; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  button, select { font: inherit; font-size: 14px; padding: 7px 11px; border: 1px solid #22343c; background: #fff; color: #22343c; border-radius: 4px; cursor: pointer; }
+  button.actif { background: #22343c; color: #fff; }
+  .ligne { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .reglage { margin-top: 14px; font-size: 14px; }
+  .reglage div { display: flex; justify-content: space-between; }
+  .reglage input { width: 100%; accent-color: #b5651d; }
+  canvas { width: 100%; display: block; }
+  .indicateurs { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; }
+  .indicateurs div { border-left: 3px solid #b5651d; padding: 4px 10px; font-size: 13px; }
+  .indicateurs strong { display: block; font-size: 17px; margin-top: 3px; }
+  #cuve { width: 90px; height: 140px; margin: 8px auto; border: 3px solid #8b999f; border-top: 0; border-radius: 0 0 6px 6px; display: flex; align-items: flex-end; }
+  #liquide { width: 100%; height: 82%; }
+  .centre { text-align: center; font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { border-bottom: 1px solid #ddd6c8; padding: 6px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  @media (max-width: 850px) { main { grid-template-columns: 1fr; padding: 14px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Iodation de l'acétone en milieu acide</h1>
+  <p>Résolution du mécanisme complet et comparaison aux mesures du TP1</p>
+</header>
+
+<main>
+  <div>
+    <section>
+      <h2>Conditions du TP1</h2>
+      <div class="ligne" id="solutions">
+        <button data-s="1">Solution 1</button>
+        <button data-s="2">Solution 2</button>
+        <button data-s="3">Solution 3</button>
+      </div>
+      <div id="reglages"></div>
+    </section>
+    <section class="centre">
+      <h2>Cuve à 440 nm</h2>
+      <div id="cuve"><div id="liquide"></div></div>
+      <div id="absorbance"></div>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <div class="ligne">
+        <button id="lecture">Pause</button>
+        <button id="debut">Recommencer</button>
+        <label>Vitesse
+          <select id="vitesse">
+            <option value="1">1 min/s</option>
+            <option value="3" selected>3 min/s</option>
+            <option value="10">10 min/s</option>
+          </select>
+        </label>
+        <label>Durée
+          <select id="duree">
+            <option value="30" selected>30 min</option>
+            <option value="60">60 min</option>
+            <option value="120">120 min</option>
+          </select>
+        </label>
+        <button id="csv">Exporter en CSV</button>
+        <strong id="temps"></strong>
+      </div>
+    </section>
+    <section>
+      <h2>Diiode : simulation, AEQS et mesures</h2>
+      <canvas id="gI" height="340"></canvas>
+    </section>
+    <section>
+      <h2>Énol (échelle logarithmique)</h2>
+      <canvas id="gE" height="230"></canvas>
+    </section>
+    <section><div class="indicateurs" id="indicateurs"></div></section>
+    <section>
+      <h2>Comparaison avec le TP1 (10⁻⁴ mol/L)</h2>
+      <div id="tableau"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+
+// ---------- Données et constantes ----------
+const KE = Math.pow(10, -8.33);   // [énol]/[cétone] à 298 K
+const EPSL = 1063.8;              // epsilon.l du TP1 (L/mol)
+const EA = 92000;                 // J/mol, valeur indicative
+const RG = 8.314;
+const DT = 0.01;                  // min
+
+const TP = {
+  1: { A: 0.136, H: 0.100, abs: [0.533, 0.410, 0.111, 0, 0, 0] },
+  2: { A: 0.068, H: 0.100, abs: [0.327, 0.254, 0.176, 0.095, 0.016, 0] },
+  3: { A: 0.136, H: 0.050, abs: [0.399, 0.270, 0.178, 0.102, 0.033, 0] }
+};
+const T_MES = [5, 10, 15, 20, 25, 30];
+
+const p = { A: 0.068, H: 0.1, I0: 4, k1: 2.32, logk2: 9, T: 25 };
+const REGLAGES = [
+  { c: "A",     nom: "[Acétone]₀",  u: "mol/L",             min: 0.01, max: 0.3, pas: 0.001, d: 3 },
+  { c: "H",     nom: "[H⁺]₀",       u: "mol/L",             min: 0.01, max: 0.2, pas: 0.005, d: 3 },
+  { c: "I0",    nom: "[I₂]₀",       u: "×10⁻⁴ mol/L",       min: 1,    max: 8,   pas: 0.1,   d: 1 },
+  { c: "k1",    nom: "k₁ à 25 °C",  u: "×10⁻³ L/(mol·min)", min: 0.5,  max: 6,   pas: 0.01,  d: 2 },
+  { c: "logk2", nom: "log₁₀ k₂",    u: "k₂ en L/(mol·s)",   min: 4,    max: 9.5, pas: 0.1,   d: 1 },
+  { c: "T",     nom: "Température", u: "°C",                min: 10,   max: 45,  pas: 1,     d: 0 }
+];
+
+let solution = 2, res = null, tCourant = 0, enLecture = true, dernier = null;
+const $ = id => document.getElementById(id);
+
+// ---------- Mise en forme ----------
+const nb = (x, d) => x.toFixed(d).replace(".", ",");
+function exposant(n) {
+  const s = { "-": "⁻", 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹" };
+  return String(n).split("").map(c => s[c]).join("");
+}
+function sci(x) {
+  if (!(x > 0)) return "0";
+  const [m, e] = x.toExponential(2).split("e");
+  return m.replace(".", ",") + " × 10" + exposant(parseInt(e, 10));
+}
+
+// ---------- Modèle ----------
+function constantes() {
+  const T = p.T + 273.15;
+  const k1 = p.k1 * 1e-3 * Math.exp(-EA / RG * (1 / T - 1 / 298.15));
+  return { k1, km1: k1 / KE, k2: Math.pow(10, p.logk2) * 60 };
+}
+
+// Racine positive de a.x² + b.x - c = 0, sans perte de précision
+function racine(a, b, c) {
+  const s = Math.sqrt(b * b + 4 * a * c);
+  return b > 0 ? 2 * c / (b + s) : (s - b) / (2 * a);
+}
+
+function simuler(tmax) {
+  const { k1, km1, k2 } = constantes();
+  const I0 = p.I0 * 1e-4, n = Math.round(tmax / DT);
+  const t = [0], I = [I0], E = [0], Q = [I0];
+
+  for (let j = 0; j < n; j++) {
+    // Mécanisme complet, Euler semi-implicite
+    const x = I0 - I[j];
+    const A = p.A - E[j] - x, H = p.H + x;
+    const a = k2 * DT;
+    const D = 1 + km1 * H * DT;
+    const S = E[j] + k1 * A * H * DT;
+    const e = racine(a * D, D + a * I[j] - a * S, S);
+    E.push(e);
+    I.push(I[j] / (1 + a * e));
+
+    // Approximation des états quasi stationnaires
+    const xq = I0 - Q[j];
+    const Aq = p.A - xq, Hq = p.H + xq;
+    const c = km1 * Hq / k2;
+    Q.push(racine(1, c - Q[j] + DT * k1 * Aq * Hq, Q[j] * c));
+
+    t.push((j + 1) * DT);
+  }
+  return { t, I, E, Q, tmax, I0 };
+}
+
+const indice = t => Math.min(res.t.length - 1, Math.round(t / DT));
+
+// ---------- Graphiques ----------
+function preparer(canvas, hauteur) {
+  const r = window.devicePixelRatio || 1, l = canvas.clientWidth;
+  canvas.width = l * r;
+  canvas.height = hauteur * r;
+  canvas.style.height = hauteur + "px";
+  const g = canvas.getContext("2d");
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.clearRect(0, 0, l, hauteur);
+  g.font = "13px Georgia, serif";
+  return { g, l, h: hauteur, x0: 70, x1: l - 16, y0: hauteur - 42, y1: 30 };
+}
+
+function axes(z, tmax, graduations, y, titre) {
+  const { g } = z;
+  g.lineWidth = 1;
+  g.fillStyle = "#4b555b";
+  g.strokeStyle = "#e5dfd3";
+  g.textAlign = "right";
+  graduations.forEach(v => {
+    g.beginPath(); g.moveTo(z.x0, y(v.v)); g.lineTo(z.x1, y(v.v)); g.stroke();
+    g.fillText(v.txt, z.x0 - 8, y(v.v) + 4);
+  });
+  g.textAlign = "center";
+  for (let k = 0; k <= 6; k++) {
+    const t = tmax * k / 6;
+    g.fillText(String(t), z.x0 + (z.x1 - z.x0) * k / 6, z.y0 + 18);
+  }
+  g.fillText("t (min)", (z.x0 + z.x1) / 2, z.h - 6);
+  g.textAlign = "left";
+  g.fillText(titre, 8, 16);
+  g.strokeStyle = "#4b555b";
+  g.beginPath(); g.moveTo(z.x0, z.y1); g.lineTo(z.x0, z.y0); g.lineTo(z.x1, z.y0); g.stroke();
+}
+
+function courbe(z, xs, ys, fin, X, Y, couleur, epaisseur, tirets) {
+  const { g } = z;
+  g.save();
+  g.strokeStyle = couleur; g.lineWidth = epaisseur; g.setLineDash(tirets || []);
+  g.beginPath();
+  const pas = Math.max(1, Math.floor(xs.length / 1000));
+  let ouvert = false;
+  for (let i = 0; i <= fin; i += pas) {
+    const v = Y(ys[i]);
+    if (!isFinite(v)) continue;
+    if (ouvert) g.lineTo(X(xs[i]), v); else { g.moveTo(X(xs[i]), v); ouvert = true; }
+  }
+  g.stroke();
+  g.restore();
+}
+
+function legende(g, x, y, couleur, texte) {
+  g.fillStyle = couleur; g.fillRect(x, y - 8, 14, 8);
+  g.fillStyle = "#22282e"; g.textAlign = "left"; g.fillText(texte, x + 20, y);
+}
+
+function dessiner() {
+  const i = indice(tCourant), n = res.t.length - 1;
+
+  // Diiode
+  let z = preparer($("gI"), 340);
+  const max = Math.max(p.I0, solution ? 5.2 : 0) * 1.08;
+  const X = t => z.x0 + (z.x1 - z.x0) * t / res.tmax;
+  const Y = c => z.y0 - (z.y0 - z.y1) * c * 1e4 / max;
+  const grad = [];
+  for (let v = 0; v <= max; v++) grad.push({ v: v * 1e-4, txt: String(v) });
+  axes(z, res.tmax, grad, Y, "[I₂] (10⁻⁴ mol/L)");
+  courbe(z, res.t, res.I, n, X, Y, "#ecd3bb", 2);
+  courbe(z, res.t, res.I, i, X, Y, "#b5651d", 3);
+  courbe(z, res.t, res.Q, i, X, Y, "#22343c", 1.5, [6, 5]);
+  if (solution) {
+    z.g.fillStyle = "#2a7f78";
+    TP[solution].abs.forEach((a, k) => {
+      z.g.beginPath(); z.g.arc(X(T_MES[k]), Y(a / EPSL), 5, 0, 2 * Math.PI); z.g.fill();
+    });
+  }
+  z.g.fillStyle = "#b5651d";
+  z.g.beginPath(); z.g.arc(X(res.t[i]), Y(res.I[i]), 6, 0, 2 * Math.PI); z.g.fill();
+  const lx = z.x1 - 165;
+  legende(z.g, lx, 46, "#b5651d", "Mécanisme complet");
+  legende(z.g, lx, 66, "#22343c", "AEQS (tirets)");
+  if (solution) legende(z.g, lx, 86, "#2a7f78", "Mesures du TP1");
+
+  // Énol
+  z = preparer($("gE"), 230);
+  const bas = Math.floor(Math.log10(res.E[1])) - 1;
+  const haut = Math.ceil(Math.log10(Math.max(res.E[1], res.E[n]))) + 1;
+  const YE = e => e > 0 ? z.y0 - (z.y0 - z.y1) * (Math.log10(e) - bas) / (haut - bas) : NaN;
+  const gradE = [];
+  for (let v = bas; v <= haut; v++) gradE.push({ v: Math.pow(10, v), txt: "10" + exposant(v) });
+  axes(z, res.tmax, gradE, YE, "[Énol] (mol/L)");
+  courbe(z, res.t, res.E, n, X, YE, "#c9dedc", 2);
+  courbe(z, res.t, res.E, i, X, YE, "#2a7f78", 3);
+
+  // Cuve et temps
+  const abs = EPSL * res.I[i];
+  $("liquide").style.background = "rgba(214,120,10," + Math.min(0.95, abs * 1.7).toFixed(3) + ")";
+  $("absorbance").innerHTML = "Absorbance : <strong>" + nb(abs, 3) + "</strong><br>[I₂] = " + nb(res.I[i] * 1e4, 2) + " × 10⁻⁴ mol/L";
+  $("temps").textContent = "t = " + nb(tCourant, 1) + " min";
+}
+
+// ---------- Indicateurs et tableau ----------
+function resumer() {
+  const { k1, km1, k2 } = constantes();
+  const R = k2 * res.I0 / (km1 * p.H);
+  let m = res.I.findIndex(c => c <= res.I0 / 2);
+  if (m < 1) m = res.I.length - 1;
+  const kp = (res.I0 - res.I[m]) / res.t[m];
+  const f = res.I.findIndex(c => c <= 0.01 * res.I0);
+  const etape = R > 10 ? "Énolisation" : R < 0.1 ? "Iodation de l'énol" : "Régime mixte";
+  const ordre = R > 10 ? "≈ 0" : R < 0.1 ? "≈ 1" : "entre 0 et 1";
+
+  const items = [
+    ["k₁ à " + p.T + " °C, L/(mol·min)", sci(k1)],
+    ["Vitesse moyenne (k′ si ordre 0), mol/(L·min)", sci(kp)],
+    ["R = k₂[I₂]₀ / (k₋₁[H⁺]₀)", R >= 10 ? nb(R, 0) : nb(R, 3)],
+    ["Étape déterminante", etape],
+    ["Ordre initial en I₂", ordre],
+    ["99 % du diiode consommé", f > 0 ? nb(res.t[f], 1) + " min" : "> " + res.tmax + " min"]
+  ];
+
+  if (solution) {
+    const mes = TP[solution].abs.map(a => a / EPSL * 1e4);
+    const sim = T_MES.map(t => res.I[indice(t)] * 1e4);
+    const eqm = Math.sqrt(mes.reduce((s, v, k) => s + (v - sim[k]) ** 2, 0) / mes.length);
+    items.push(["Écart quadratique moyen", nb(eqm, 2) + " × 10⁻⁴ mol/L"]);
+    const ligne = (nom, v) => "<tr><td>" + nom + "</td>" + v.map(x => "<td>" + nb(x, 2) + "</td>").join("") + "</tr>";
+    $("tableau").innerHTML = "<table><tr><th>t (min)</th>" + T_MES.map(t => "<th>" + t + "</th>").join("") + "</tr>"
+      + ligne("Mesure", mes) + ligne("Simulation", sim) + ligne("Écart", mes.map((v, k) => v - sim[k])) + "</table>";
+  } else {
+    $("tableau").textContent = "Les concentrations ne sont plus celles du TP1 : choisissez une solution pour afficher les mesures.";
+  }
+  $("indicateurs").innerHTML = items.map(x => "<div>" + x[0] + "<strong>" + x[1] + "</strong></div>").join("");
+}
+
+// ---------- Interface ----------
+function actualiser() {
+  REGLAGES.forEach(r => {
+    $("r_" + r.c).value = p[r.c];
+    $("v_" + r.c).textContent = nb(p[r.c], r.d) + " " + r.u;
+  });
+  document.querySelectorAll("#solutions button").forEach(b =>
+    b.classList.toggle("actif", Number(b.dataset.s) === solution));
+  res = simuler(Number($("duree").value));
+  tCourant = Math.min(tCourant, res.tmax);
+  resumer();
+  dessiner();
+}
+
+function lire(oui) {
+  enLecture = oui;
+  dernier = null;
+  $("lecture").textContent = oui ? "Pause" : "Lecture";
+}
+
+REGLAGES.forEach(r => {
+  const d = document.createElement("div");
+  d.className = "reglage";
+  d.innerHTML = '<div><label for="r_' + r.c + '">' + r.nom + '</label><span id="v_' + r.c + '"></span></div>'
+    + '<input type="range" id="r_' + r.c + '" min="' + r.min + '" max="' + r.max + '" step="' + r.pas + '">';
+  $("reglages").appendChild(d);
+  $("r_" + r.c).addEventListener("input", ev => {
+    p[r.c] = Number(ev.target.value);
+    if (["A", "H", "I0"].includes(r.c)) solution = null;
+    actualiser();
+  });
+});
+
+document.querySelectorAll("#solutions button").forEach(b => b.addEventListener("click", () => {
+  solution = Number(b.dataset.s);
+  Object.assign(p, { A: TP[solution].A, H: TP[solution].H, I0: 4, k1: 2.32, logk2: 9, T: 25 });
+  tCourant = 0;
+  lire(true);
+  actualiser();
+}));
+
+$("lecture").addEventListener("click", () => {
+  if (!enLecture && tCourant >= res.tmax) tCourant = 0;
+  lire(!enLecture);
+});
+$("debut").addEventListener("click", () => { tCourant = 0; lire(true); });
+$("duree").addEventListener("change", actualiser);
+window.addEventListener("resize", dessiner);
+
+$("csv").addEventListener("click", () => {
+  let s = "t (min);I2 complet (mol/L);I2 AEQS (mol/L);enol (mol/L)\n";
+  for (let i = 0; i < res.t.length; i += 50)
+    s += [res.t[i].toFixed(2), res.I[i].toExponential(4), res.Q[i].toExponential(4), res.E[i].toExponential(4)].join(";").replace(/\./g, ",") + "\n";
+  const url = URL.createObjectURL(new Blob([s], { type: "text/csv" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = "simulation_iodation.csv"; a.click();
+  URL.revokeObjectURL(url);
+});
+
+function animer(ts) {
+  if (enLecture) {
+    if (dernier !== null) {
+      tCourant += (ts - dernier) / 1000 * Number($("vitesse").value);
+      if (tCourant >= res.tmax) { tCourant = res.tmax; lire(false); }
+      dessiner();
+    }
+    dernier = enLecture ? ts : null;
+  }
+  requestAnimationFrame(animer);
+}
+
+actualiser();
+requestAnimationFrame(animer);
+</script>
+</body>
+</html>
